@@ -1,293 +1,290 @@
-"""
-gui.py -- Simple test bench GUI for the speech-enhancement project.
+"""Simple, user-focused GUI for SpeechEnhancer.
 
-Put this file next to main.py and run:   python gui.py
-
-Features
-  * pick a noisy WAV (and optionally a clean reference for exact SNR)
-  * choose method (specsub / wiener) and noise estimator (initial / adaptive)
-  * run on one file, or run ALL samples/noisy_*.wav and see a comparison table
-  * play the original / enhanced / clean audio directly from the window
-  * view the spectrogram inside the window
+Workflow: choose a WAV file -> enhance -> listen to the result -> optionally save it.
+The enhanced preview is kept in the system temporary directory until the user
+chooses Save enhanced audio.
 """
 import os
 import queue
 import shutil
-import subprocess
 import sys
+import tempfile
 import threading
-import traceback
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-import main as engine          # reuses process_file() / format_result() unchanged
+import main as engine
 
 
-# ------------------------------------------------------------------ audio
-class Player:
-    """Plays a WAV file without extra libraries (winsound / afplay / aplay)."""
-
-    def __init__(self):
-        self.proc = None
-
+class AudioPlayer:
     def play(self, path):
         self.stop()
-        if not path or not os.path.exists(path):
-            messagebox.showwarning("Play", "File not found:\n%s" % path)
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning("Audio", "Audio file could not be found.")
             return
         if sys.platform.startswith("win"):
             import winsound
             winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
         else:
-            cmd = None
-            if sys.platform == "darwin":
-                cmd = ["afplay", path]
-            else:
-                for tool in ("paplay", "aplay", "play"):
-                    if shutil.which(tool):
-                        cmd = [tool, path]
-                        break
-            if cmd is None:
-                messagebox.showinfo("Play", "No audio player found. Open the file manually:\n" + path)
+            import subprocess
+            import shutil as _shutil
+            command = ["afplay", path] if sys.platform == "darwin" else None
+            if command is None:
+                player = next((p for p in ("paplay", "aplay", "play") if _shutil.which(p)), None)
+                if player:
+                    command = [player, path]
+            if not command:
+                messagebox.showinfo("Audio", "No audio player was found on this computer.")
                 return
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self):
+        self.proc = getattr(self, "proc", None)
         if sys.platform.startswith("win"):
             import winsound
             winsound.PlaySound(None, winsound.SND_PURGE)
-        if self.proc and self.proc.poll() is None:
+        elif self.proc and self.proc.poll() is None:
             self.proc.terminate()
         self.proc = None
 
 
-# -------------------------------------------------------------------- app
 class App:
+    BG = "#F4F7FB"
+    CARD = "#FFFFFF"
+    TEXT = "#17243A"
+    MUTED = "#66758A"
+    ACCENT = "#176B87"
+    GREEN = "#16845B"
+
     def __init__(self, root):
         self.root = root
-        root.title("Speech Enhancement - Test Bench")
-        root.geometry("1000x720")
-        self.q = queue.Queue()
-        self.player = Player()
-        self.last = None
-        self.photo = None
-        self.samples_dir = os.path.join(engine.app_dir(), "samples")
+        self.root.title("Speech Enhancer")
+        self.root.geometry("760x570")
+        self.root.minsize(640, 500)
+        self.root.configure(bg=self.BG)
+        self.queue = queue.Queue()
+        self.player = AudioPlayer()
+        self.input_path = ""
+        self.preview_path = ""
+        self.is_busy = False
 
-        self.noisy = tk.StringVar()
-        self.clean = tk.StringVar()
-        self.use_clean = tk.BooleanVar(value=True)
-        self.method = tk.StringVar(value="specsub")
-        self.noise = tk.StringVar(value="adaptive")
-        self.status = tk.StringVar(value="Choose a noisy WAV file, then press Run.")
-
+        self.method = tk.StringVar(value="wiener")
+        self.file_label = tk.StringVar(value="No audio file selected")
+        self.status = tk.StringVar(value="Choose an audio file to get started.")
+        self._style()
         self._build()
         self.root.after(100, self._poll)
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
 
-    # ---------------------------------------------------------- layout
+    def _style(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TFrame", background=self.BG)
+        style.configure("Card.TFrame", background=self.CARD)
+        style.configure("TLabel", background=self.BG, foreground=self.TEXT, font=("Segoe UI", 10))
+        style.configure("Muted.TLabel", background=self.CARD, foreground=self.MUTED, font=("Segoe UI", 9))
+        style.configure("Title.TLabel", background=self.BG, foreground=self.TEXT,
+                        font=("Segoe UI", 22, "bold"))
+        style.configure("Subtitle.TLabel", background=self.BG, foreground=self.MUTED,
+                        font=("Segoe UI", 10))
+        style.configure("CardTitle.TLabel", background=self.CARD, foreground=self.TEXT,
+                        font=("Segoe UI", 12, "bold"))
+        style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"),
+                        padding=(18, 11), background=self.ACCENT, foreground="white")
+        style.map("Primary.TButton", background=[("active", "#10566D"), ("disabled", "#AAB8C4")])
+        style.configure("TButton", font=("Segoe UI", 10), padding=(12, 8))
+        style.configure("TRadiobutton", background=self.CARD, foreground=self.TEXT,
+                        font=("Segoe UI", 10))
+        style.configure("Horizontal.TProgressbar", troughcolor="#E7EDF3", background=self.ACCENT)
+
     def _build(self):
-        pad = dict(padx=8, pady=4)
+        outer = ttk.Frame(self.root, padding=(30, 24, 30, 18))
+        outer.pack(fill="both", expand=True)
 
-        files = ttk.LabelFrame(self.root, text="Files")
-        files.pack(fill="x", **pad)
-        files.columnconfigure(1, weight=1)
+        ttk.Label(outer, text="Speech Enhancer", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(outer, text="Reduce background noise from your audio in three simple steps.",
+                  style="Subtitle.TLabel").pack(anchor="w", pady=(3, 20))
 
-        ttk.Label(files, text="Noisy WAV:").grid(row=0, column=0, sticky="w", **pad)
-        ttk.Entry(files, textvariable=self.noisy).grid(row=0, column=1, sticky="ew", **pad)
-        ttk.Button(files, text="Browse...", command=self.pick_noisy).grid(row=0, column=2, **pad)
+        # Step 1: select source
+        file_card = ttk.Frame(outer, style="Card.TFrame", padding=18)
+        file_card.pack(fill="x", pady=(0, 12))
+        ttk.Label(file_card, text="1. Choose your audio", style="CardTitle.TLabel").pack(anchor="w")
+        row = ttk.Frame(file_card, style="Card.TFrame")
+        row.pack(fill="x", pady=(12, 4))
+        ttk.Label(row, textvariable=self.file_label, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Browse for audio…", command=self.choose_file).pack(side="right")
+        ttk.Label(file_card, text="Supported format: WAV", style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
 
-        ttk.Checkbutton(files, text="Clean reference:", variable=self.use_clean).grid(
-            row=1, column=0, sticky="w", **pad)
-        ttk.Entry(files, textvariable=self.clean).grid(row=1, column=1, sticky="ew", **pad)
-        ttk.Button(files, text="Browse...", command=self.pick_clean).grid(row=1, column=2, **pad)
+        # Step 2: enhancement method, kept optional and simple
+        method_card = ttk.Frame(outer, style="Card.TFrame", padding=18)
+        method_card.pack(fill="x", pady=(0, 12))
+        ttk.Label(method_card, text="2. Enhancement method", style="CardTitle.TLabel").pack(anchor="w")
+        methods = ttk.Frame(method_card, style="Card.TFrame")
+        methods.pack(anchor="w", pady=(10, 0))
+        ttk.Radiobutton(methods, text="Recommended", value="specsub", variable=self.method).pack(side="left", padx=(0, 24))
+        ttk.Radiobutton(methods, text="Wiener", value="wiener", variable=self.method).pack(side="left")
+        ttk.Label(method_card, text="You can keep the recommended option if you are not sure.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(7, 0))
 
-        opts = ttk.LabelFrame(self.root, text="Options")
-        opts.pack(fill="x", **pad)
-        ttk.Label(opts, text="Method:").pack(side="left", **pad)
-        ttk.Radiobutton(opts, text="Spectral subtraction", value="specsub",
-                        variable=self.method).pack(side="left", **pad)
-        ttk.Radiobutton(opts, text="Wiener (DD)", value="wiener",
-                        variable=self.method).pack(side="left", **pad)
-        ttk.Separator(opts, orient="vertical").pack(side="left", fill="y", padx=12)
-        ttk.Label(opts, text="Noise estimator:").pack(side="left", **pad)
-        ttk.Radiobutton(opts, text="Adaptive (min. statistics)", value="adaptive",
-                        variable=self.noise).pack(side="left", **pad)
-        ttk.Radiobutton(opts, text="Initial silence", value="initial",
-                        variable=self.noise).pack(side="left", **pad)
+        self.run_button = ttk.Button(outer, text="Enhance audio", style="Primary.TButton",
+                                     command=self.enhance, state="disabled")
+        self.run_button.pack(fill="x", pady=(2, 12))
+        self.progress = ttk.Progressbar(outer, mode="indeterminate")
+        self.progress.pack(fill="x", pady=(0, 12))
 
-        actions = ttk.Frame(self.root)
-        actions.pack(fill="x", **pad)
-        self.btn_run = ttk.Button(actions, text="Run on this file", command=self.run_single)
-        self.btn_run.pack(side="left", **pad)
-        self.btn_batch = ttk.Button(actions, text="Run all samples (demo table)",
-                                    command=self.run_batch)
-        self.btn_batch.pack(side="left", **pad)
-        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
-        ttk.Button(actions, text="\u25B6 Original",
-                   command=lambda: self.player.play(self.noisy.get())).pack(side="left", **pad)
-        ttk.Button(actions, text="\u25B6 Enhanced", command=self.play_enhanced).pack(side="left", **pad)
-        ttk.Button(actions, text="\u25B6 Clean", command=self.play_clean).pack(side="left", **pad)
-        ttk.Button(actions, text="\u25A0 Stop", command=self.player.stop).pack(side="left", **pad)
+        # Step 3: preview and optional save
+        self.result_card = ttk.Frame(outer, style="Card.TFrame", padding=18)
+        self.result_card.pack(fill="both", expand=True)
+        ttk.Label(self.result_card, text="3. Listen to your result", style="CardTitle.TLabel").pack(anchor="w")
+        self.result_message = ttk.Label(self.result_card, text="Your enhanced audio will appear here after processing.",
+                                        style="Muted.TLabel", wraplength=640)
+        self.result_message.pack(anchor="w", pady=(8, 14))
+        controls = ttk.Frame(self.result_card, style="Card.TFrame")
+        controls.pack(fill="x")
+        self.play_input_button = ttk.Button(controls, text="▶ Listen to original", command=self.play_original, state="disabled")
+        self.play_input_button.pack(side="left", padx=(0, 8))
+        self.play_output_button = ttk.Button(controls, text="▶ Listen to enhanced", command=self.play_preview, state="disabled")
+        self.play_output_button.pack(side="left")
+        self.save_button = ttk.Button(controls, text="Save enhanced audio…", command=self.save_result,
+                                      state="disabled")
+        self.save_button.pack(side="right")
 
-        self.progress = ttk.Progressbar(self.root, mode="indeterminate")
-        self.progress.pack(fill="x", padx=8)
+        status = tk.Label(self.root, textvariable=self.status, anchor="w", padx=14, pady=8,
+                          bg="#E8EEF4", fg=self.MUTED, font=("Segoe UI", 9))
+        status.pack(fill="x", side="bottom")
 
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, **pad)
-        self.nb = nb
-
-        # tab 1: text result
-        t1 = ttk.Frame(nb)
-        nb.add(t1, text="Result")
-        self.text = tk.Text(t1, height=8, font=("Consolas", 11), wrap="word")
-        self.text.pack(fill="both", expand=True)
-
-        # tab 2: spectrogram (scrollable)
-        t2 = ttk.Frame(nb)
-        nb.add(t2, text="Spectrogram")
-        self.canvas = tk.Canvas(t2, background="#222")
-        vs = ttk.Scrollbar(t2, orient="vertical", command=self.canvas.yview)
-        hs = ttk.Scrollbar(t2, orient="horizontal", command=self.canvas.xview)
-        self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
-        vs.pack(side="right", fill="y")
-        hs.pack(side="bottom", fill="x")
-        self.canvas.pack(fill="both", expand=True)
-
-        # tab 3: batch table
-        t3 = ttk.Frame(nb)
-        nb.add(t3, text="All samples")
-        cols = ("file", "in", "out", "gain")
-        self.tree = ttk.Treeview(t3, columns=cols, show="headings")
-        for c, w, name in (("file", 320, "File"), ("in", 110, "SNR in (dB)"),
-                           ("out", 110, "SNR out (dB)"), ("gain", 110, "Gain (dB)")):
-            self.tree.heading(c, text=name)
-            self.tree.column(c, width=w, anchor="w" if c == "file" else "e")
-        self.tree.pack(fill="both", expand=True)
-
-        ttk.Label(self.root, textvariable=self.status, relief="sunken",
-                  anchor="w").pack(fill="x", side="bottom")
-
-    # ---------------------------------------------------------- helpers
-    def pick_noisy(self):
-        init = self.samples_dir if os.path.isdir(self.samples_dir) else os.getcwd()
-        p = filedialog.askopenfilename(title="Choose a noisy WAV", initialdir=init,
-                                       filetypes=[("WAV audio", "*.wav")])
-        if not p:
+    def choose_file(self):
+        path = filedialog.askopenfilename(
+            title="Choose audio to enhance",
+            filetypes=[("WAV audio", "*.wav"), ("All files", "*.*")])
+        if not path:
             return
-        self.noisy.set(p)
-        cand = os.path.join(os.path.dirname(p), "clean_speech.wav")
-        if os.path.exists(cand) and os.path.basename(p) != "clean_speech.wav":
-            self.clean.set(cand)
+        self.input_path = path
+        self.file_label.set(os.path.basename(path))
+        self.run_button.config(state="normal")
+        self.play_input_button.config(state="normal")
+        self._clear_preview()
+        self.status.set("Audio selected. Press Enhance audio when you are ready.")
 
-    def pick_clean(self):
-        init = self.samples_dir if os.path.isdir(self.samples_dir) else os.getcwd()
-        p = filedialog.askopenfilename(title="Choose the clean reference", initialdir=init,
-                                       filetypes=[("WAV audio", "*.wav")])
-        if p:
-            self.clean.set(p)
-
-    def play_enhanced(self):
-        if self.last:
-            self.player.play(self.last["out"])
-        else:
-            messagebox.showinfo("Play", "Run the enhancement first.")
-
-    def play_clean(self):
-        self.player.play(self.clean.get())
-
-    def busy(self, on, msg=None):
-        state = "disabled" if on else "normal"
-        self.btn_run.config(state=state)
-        self.btn_batch.config(state=state)
-        if on:
-            self.progress.start(12)
-        else:
-            self.progress.stop()
-        if msg:
-            self.status.set(msg)
-
-    # ---------------------------------------------------------- actions
-    def run_single(self):
-        path = self.noisy.get().strip()
-        if not os.path.isfile(path):
-            messagebox.showwarning("Run", "Please choose a valid noisy WAV file.")
+    def enhance(self):
+        if self.is_busy:
             return
-        clean = self.clean.get().strip() if self.use_clean.get() else ""
-        if clean and not os.path.isfile(clean):
-            messagebox.showwarning("Run", "Clean reference file not found.")
+        if not self.input_path or not os.path.isfile(self.input_path):
+            messagebox.showwarning("Choose audio", "Please choose a WAV file first.")
             return
-        method, noise = self.method.get(), self.noise.get()
-        self.busy(True, "Processing %s ..." % os.path.basename(path))
+        self.is_busy = True
+        self.run_button.config(state="disabled")
+        self.save_button.config(state="disabled")
+        self.play_output_button.config(state="disabled")
+        self.result_message.config(text="Enhancing your audio… This may take a moment.")
+        self.status.set("Processing audio. Please wait…")
+        self.progress.start(12)
+        method = self.method.get()
 
-        def work():
+        def worker():
+            preview = None
             try:
-                r = engine.process_file(path, None, method, noise, clean or None, True)
-                self.q.put(("single", r))
-            except Exception:
-                self.q.put(("error", traceback.format_exc()))
-        threading.Thread(target=work, daemon=True).start()
+                fd, preview = tempfile.mkstemp(prefix="speech_enhanced_", suffix=".wav")
+                os.close(fd)
+                result = engine.process_file(
+    self.input_path,
+    preview,
+    method,
+    "adaptive",
+    None,
+    False
+                )
+                self.queue.put(("success", result, preview))
+            except Exception as exc:
+                if preview and os.path.exists(preview):
+                    try:
+                        os.remove(preview)
+                    except OSError:
+                        pass
+                self.queue.put(("error", str(exc), None))
 
-    def run_batch(self):
-        if not os.path.isdir(self.samples_dir):
-            messagebox.showwarning("Run all", "samples folder not found:\n" + self.samples_dir)
-            return
-        files = sorted(f for f in os.listdir(self.samples_dir)
-                       if f.startswith("noisy_") and f.endswith(".wav") and "_enhanced" not in f)
-        if not files:
-            messagebox.showwarning("Run all", "No samples/noisy_*.wav files found.")
-            return
-        clean = os.path.join(self.samples_dir, "clean_speech.wav")
-        clean = clean if os.path.exists(clean) else None
-        method, noise = self.method.get(), self.noise.get()
-        self.tree.delete(*self.tree.get_children())
-        self.nb.select(2)
-        self.busy(True, "Running %d files ..." % len(files))
+        threading.Thread(target=worker, daemon=True).start()
 
-        def work():
-            try:
-                for f in files:
-                    r = engine.process_file(os.path.join(self.samples_dir, f), None,
-                                            method, noise, clean, True)
-                    self.q.put(("row", (f, "%.2f" % r["snr_in"], "%.2f" % r["snr_out"],
-                                        "%+.2f" % (r["snr_out"] - r["snr_in"]))))
-                self.q.put(("batch_done", None))
-            except Exception:
-                self.q.put(("error", traceback.format_exc()))
-        threading.Thread(target=work, daemon=True).start()
-
-    # ---------------------------------------------------------- results
     def _poll(self):
         try:
             while True:
-                kind, data = self.q.get_nowait()
-                if kind == "single":
-                    self.last = data
-                    self.text.delete("1.0", "end")
-                    self.text.insert("end", engine.format_result(data))
-                    self.show_plot(data.get("plot"))
-                    self.nb.select(0)
-                    self.busy(False, "Done. Use the Play buttons to compare the audio.")
-                elif kind == "row":
-                    self.tree.insert("", "end", values=data)
-                elif kind == "batch_done":
-                    self.busy(False, "Finished all samples. Enhanced WAVs are in the samples folder.")
-                elif kind == "error":
-                    self.busy(False, "Error.")
-                    self.text.delete("1.0", "end")
-                    self.text.insert("end", data)
-                    self.nb.select(0)
+                item = self.queue.get_nowait()
+                kind, data, path = item
+                self.is_busy = False
+                self.progress.stop()
+                self.run_button.config(state="normal" if self.input_path else "disabled")
+                if kind == "success":
+                    self._clear_preview()
+                    self.preview_path = path
+                    duration = data.get("duration", 0)
+                    rate = data.get("sr", 0)
+                    elapsed = data.get("time", 0)
+                    self.result_message.config(
+                        text="Your audio is ready. Listen to it below. If you like the result, save a copy to your computer.\n\n"
+                             f"Duration: {duration:.1f} seconds    •    Sample rate: {rate:,} Hz    •    Processing: {elapsed:.2f} seconds")
+                    self.play_output_button.config(state="normal")
+                    self.save_button.config(state="normal")
+                    self.status.set("Enhancement complete. The result has not been saved yet.")
+                else:
+                    self.result_message.config(text="We couldn't process this file.\n\n" + str(data))
+                    self.status.set("Processing failed. Choose another file or try again.")
+                    messagebox.showerror("Enhancement failed", str(data))
         except queue.Empty:
             pass
         self.root.after(100, self._poll)
 
-    def show_plot(self, path):
-        self.canvas.delete("all")
-        if not path or not os.path.exists(path):
-            self.canvas.create_text(20, 20, anchor="nw", fill="white",
-                                    text="No spectrogram (is matplotlib installed?)")
+    def play_original(self):
+        if self.input_path:
+            self.player.play(self.input_path)
+
+    def play_preview(self):
+        if self.preview_path:
+            self.player.play(self.preview_path)
+
+    def save_result(self):
+        if not self.preview_path or not os.path.isfile(self.preview_path):
+            messagebox.showinfo("Save audio", "Enhance an audio file first.")
             return
-        self.photo = tk.PhotoImage(file=path)
-        self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
-        self.canvas.config(scrollregion=(0, 0, self.photo.width(), self.photo.height()))
+        base = os.path.splitext(os.path.basename(self.input_path))[0]
+        path = filedialog.asksaveasfilename(
+            title="Save enhanced audio",
+            initialfile=base + "_enhanced.wav",
+            defaultextension=".wav",
+            filetypes=[("WAV audio", "*.wav")])
+        if not path:
+            return
+        try:
+            self.player.stop()
+            shutil.copy2(self.preview_path, path)
+        except OSError as exc:
+            messagebox.showerror("Save failed", str(exc))
+            return
+        self.status.set("Saved enhanced audio to " + path)
+        messagebox.showinfo("Saved", "Your enhanced audio was saved successfully.")
+
+    def _clear_preview(self):
+        self.player.stop()
+        if self.preview_path and os.path.isfile(self.preview_path):
+            try:
+                os.remove(self.preview_path)
+            except OSError:
+                pass
+        self.preview_path = ""
+        self.play_output_button.config(state="disabled")
+        self.save_button.config(state="disabled")
+        self.result_message.config(text="Your enhanced audio will appear here after processing.")
+
+    def _close(self):
+        self.player.stop()
+        if self.preview_path and os.path.isfile(self.preview_path):
+            try:
+                os.remove(self.preview_path)
+            except OSError:
+                pass
+        self.root.destroy()
 
 
 def main():

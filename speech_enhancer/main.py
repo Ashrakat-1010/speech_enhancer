@@ -158,18 +158,17 @@ def run_gui():
     messagebox.showinfo("Speech enhancement finished", text)
 
 
+
+
 def main():
     if len(sys.argv) == 1:
-        try:
-            run_gui()
-        except Exception as e:                   # no display -> fall back to the demo
-            print("GUI unavailable (%s); running demo instead.\n" % e)
-            run_demo("specsub", "adaptive", True)
-        if getattr(sys, "frozen", False):
-            input("\nPress Enter to close...")
+        from gui import main as gui_main
+        gui_main()
         return
 
-    p = argparse.ArgumentParser(description="Single-channel speech enhancement")
+    p = argparse.ArgumentParser(
+        description="Single-channel speech enhancement"
+    )
     p.add_argument("input", nargs="?")
     p.add_argument("--out")
     p.add_argument("--method", choices=["specsub", "wiener"], default="wiener")
@@ -180,10 +179,12 @@ def main():
     a = p.parse_args()
 
     if a.demo:
-            run_demo("wiener", "adaptive", True)
+        run_demo(a.method, a.noise, not a.no_plot)
     elif a.input:
-        print(format_result(process_file(a.input, a.out, a.method, a.noise,
-                                         a.clean, not a.no_plot)))
+        print(format_result(process_file(
+            a.input, a.out, a.method, a.noise,
+            a.clean, not a.no_plot
+        )))
     else:
         p.print_help()
 

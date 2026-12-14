@@ -11,10 +11,23 @@ if errorlevel 1 goto error
 
 echo.
 echo ==============================
+echo Cleaning old build...
+echo ==============================
+
+if exist build rmdir /s /q build
+if exist dist rmdir /s /q dist
+if exist SpeechEnhancer.spec del /q SpeechEnhancer.spec
+
+echo.
+echo ==============================
 echo Building SpeechEnhancer.exe...
 echo ==============================
 
-py -m PyInstaller --noconfirm --clean --onefile --console --hidden-import gui --hidden-import make_samples --name SpeechEnhancer --distpath "dist\SpeechEnhancer" main.py
+if exist dist rmdir /s /q dist
+if exist build rmdir /s /q build
+if exist SpeechEnhancer.spec del /q SpeechEnhancer.spec
+
+py -m PyInstaller --noconfirm --clean --onefile --windowed --name SpeechEnhancer --distpath "dist\SpeechEnhancer" main.py
 
 if errorlevel 1 goto error
 

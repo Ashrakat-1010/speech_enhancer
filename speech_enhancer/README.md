@@ -83,10 +83,8 @@ without a clean reference the program reports noise attenuation (see below).
 | fan 0 dB | 0.00 | 7.04 | 8.17 | -0.61 | 4.58 | 5.48 |
 | fan 5 dB | 5.00 | 10.89 | 11.59 | 3.81 | 8.02 | 8.60 |
 | fan 10 dB | 10.00 | 14.85 | 15.14 | 8.61 | 11.71 | 12.00 |
-| white 5 dB | 5.00 | 11.76 | 12.45 | 3.54 | 8.90 | 9.82 |
 | traffic 5 dB | 5.00 | 7.05 | 8.71 | 6.97 | 10.33 | 11.66 |
 | changing 5 dB | 5.00 | 10.75 | 12.26 | 6.88 | 9.98 | 10.78 |
-| babble 5 dB | 5.00 | 5.98 | 6.46 | 5.14 | 5.89 | 6.09 |
 
 **Traffic.** Swells shorter than the 1.5 s window make the minimum-statistics estimate too low
 exactly when the noise is loudest (measured: mean -2 dB, 10th percentile -9 dB, worst frame
@@ -94,7 +92,3 @@ exactly when the noise is loudest (measured: mean -2 dB, 10th percentile -9 dB, 
 residual noise; Wiener gives +1.7 dB more here. Likely reason (not isolated experimentally):
 its gain is a smooth function of the a-priori SNR averaged over time (decision-directed), so an
 under-estimated noise level changes the gain gradually instead of leaving full-level noise.
-
-**Babble.** Only about +1 dB for both methods: babble has the same spectrum and similar
-modulation as the target speech, so a stationary-noise model cannot separate them. This is an
-inherent limit of single-channel spectral subtraction, not a bug.

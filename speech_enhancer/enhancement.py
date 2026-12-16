@@ -1,33 +1,27 @@
-"""
-enhancement.py  --  Suppression rules and quality metrics (written by the team).
-
-  spectral_subtraction : power spectral subtraction with Berouti over-subtraction
-                         and a spectral floor (Milestone 1 core method)
-  wiener_dd            : Wiener gain with decision-directed a-priori SNR
-                         (Ephraim-Malah style), reduces "musical noise"
-  snr_db / seg_snr_db  : objective SNR when a clean reference exists
-  estimate_snr_blind   : SNR estimate from the noisy file alone (energy VAD)
-"""
 import numpy as np
 
 EPS = 1e-12
 
 def spectral_subtraction(Y, noise_psd, alpha0=4.0, beta=0.02):
-    """
-    |S|^2 = |Y|^2 - alpha * N        (subtract the noise power)
-    |S|^2 = max(|S|^2, beta * N)     (spectral floor: no negative power,
-                                      leaves a little noise to mask artefacts)
-    alpha depends on the frame SNR (Berouti et al., 1979):
-        loud speech frames -> subtract gently, noise-only frames -> aggressively.
-    The noisy phase is kept (the ear is not very sensitive to phase).
-    """
-    P = np.abs(Y) ** 2
-    frame_snr = 10 * np.log10((P.sum(axis=1) + EPS) / (noise_psd.sum(axis=1) + EPS))
-    alpha = np.clip(alpha0 - frame_snr * 3.0 / 20.0, 1.0, alpha0 + 0.75)
+    P = np.abs(Y) ** 2  
+
+    total_p = P.sum(axis=1) + EPS
+    total_noise_p =noise_psd.sum(axis=1) + EPS
+
+    frame_snr = 10 * np.log10(total_p / total_noise_p)
+
+    calc_alpha = alpha0 - frame_snr * 3.0 / 20.0
+    max_alpha = alpha0 + 0.75
+    min_alpha = 1
+
+    alpha = np.clip(calc_alpha, min_alpha, max_alpha)
 
     S2 = P - alpha[:, None] * noise_psd
     S2 = np.maximum(S2, beta * noise_psd)
-    gain = np.sqrt(np.minimum(S2 / (P + EPS), 1.0))
+
+    gain = S2 / (P + EPS)
+    gain = np.sqrt(np.minimum(gain, 1.0))
+
     return Y * gain, gain
 
 def wiener_dd(Y, noise_psd, a=0.98, gain_min_db=-15.0, gain_min_silence_db=-28.0,
@@ -44,35 +38,48 @@ def wiener_dd(Y, noise_psd, a=0.98, gain_min_db=-15.0, gain_min_silence_db=-28.0
     """
     P = np.abs(Y) ** 2
     N = noise_scale * noise_psd
-    T, F = P.shape
+    num_of_frames, num_of_freq_bins = P.shape
 
-    # --- frame-level speech / pause decision with hangover
-    ratio_db = 10 * np.log10((P.sum(axis=1) + EPS) / (N.sum(axis=1) + EPS))
-    ratio_db = np.convolve(ratio_db, np.ones(3) / 3.0, mode="same")
-    speech = np.zeros(T, dtype=bool)
+    snr = 10 * np.log10((P.sum(axis=1) + EPS) / (N.sum(axis=1) + EPS)) 
+    snr = np.convolve(snr, np.ones(3) / 3.0, mode="same")
+
+    speech = np.zeros(num_of_frames, dtype=bool)
     count = 0
-    for t in range(T):
-        if ratio_db[t] > vad_thr_db:
+
+    for t in range(num_of_frames):
+        if snr[t] > vad_thr_db:
             count = hangover
         speech[t] = count > 0
         count = max(count - 1, 0)
 
     gain = np.empty_like(P)
-    prev = np.zeros(F)                           # |S_hat(t-1)|^2 / N
-    floor_db = gain_min_silence_db               # assume the file starts in a pause
-    for t in range(T):
-        target = gain_min_db if speech[t] else gain_min_silence_db
-        # instant attack (speech returns -> floor rises at once), slow release
-        floor_db = target if target > floor_db else release * floor_db + (1 - release) * target
-        gamma = P[t] / (N[t] + EPS)              # a-posteriori SNR
-        xi = a * prev + (1 - a) * np.maximum(gamma - 1.0, 0.0)
-        xi = np.maximum(xi, 1e-3)
-        g = np.maximum(xi / (1.0 + xi), 10 ** (floor_db / 20.0))
+    prev = np.zeros(num_of_freq_bins)                        
+    floor_db = gain_min_silence_db     
+
+    for t in range(num_of_frames):
+        if speech[t]:
+            target = gain_min_db 
+        else:
+            target = gain_min_silence_db
+
+        if target > floor_db:
+            floor_db = target 
+        else:
+            floor_db = release * floor_db + (1 - release) * target
+
+        gamma = P[t] / (N[t] + EPS)    
+
+        e0 = a * prev + (1 - a) * np.maximum(gamma - 1.0, 0.0)
+        e0 = np.maximum(e0, 1e-3)
+
+        g = np.maximum(e0 / (1.0 + e0), 10 ** (floor_db / 20.0))
         gain[t] = g
+
         prev = (g ** 2) * gamma
+
     return Y * gain, gain
 
-# ----------------------------------------------------------------- metrics
+
 def snr_db(clean, test):
     n = min(len(clean), len(test))
     c, e = clean[:n], test[:n] - clean[:n]

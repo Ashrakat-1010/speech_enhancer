@@ -1,16 +1,3 @@
-"""
-noise_estimation.py  --  Noise power spectrum estimators.
-
-Two methods, both working from the single noisy recording only:
-
-  initial  : average the first few hundred ms, assuming the recording starts
-             with silence. Simple and very good for STATIONARY noise (fan).
-  adaptive : Minimum-Statistics tracking (Martin, 2001, simplified).
-             The noisy power is smoothed over time and the minimum over a
-             sliding window (~1.5 s) is taken in every frequency bin. Because
-             speech pauses happen in every bin within 1-2 s, the minimum
-             follows the noise floor even when it CHANGES over time.
-"""
 import numpy as np
 
 def estimate_noise_initial(power, sr, hop, init_seconds=0.25):

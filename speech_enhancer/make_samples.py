@@ -1,5 +1,5 @@
 """
-make_samples.py -- builds the test inputs for the demo (written by the team).
+make_samples.py -- builds the test inputs for the demo.
 
 Takes samples/clean_speech.wav and adds different noise types at a known SNR,
 so the SNR before/after enhancement can be measured exactly.

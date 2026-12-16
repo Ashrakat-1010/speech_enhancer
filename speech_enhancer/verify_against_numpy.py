@@ -1,5 +1,5 @@
 """
-verify_against_numpy.py -- VERIFICATION ONLY (allowed by the from-scratch rule).
+verify_against_numpy.py -- VERIFICATION ONLY.
 Compares our FFT/IFFT/STFT with numpy.fft and checks perfect reconstruction.
 numpy.fft is used here and nowhere else in the project.
 """

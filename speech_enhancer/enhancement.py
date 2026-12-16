@@ -24,18 +24,7 @@ def spectral_subtraction(Y, noise_psd, alpha0=4.0, beta=0.02):
 
     return Y * gain, gain
 
-def wiener_dd(Y, noise_psd, a=0.98, gain_min_db=-15.0, gain_min_silence_db=-28.0,
-              noise_scale=1.4, vad_thr_db=3.0, hangover=8, release=0.85):
-    """Wiener filter G = xi/(1+xi) with decision-directed a-priori SNR xi.
-
-    Two additions over the plain version, aimed at leftover background noise:
-      * noise_scale   : the noise PSD is multiplied by this factor before use
-                        (estimators under-estimate the noise by 1-4 dB).
-      * silence floor : a simple frame-energy VAD (with hangover) detects
-                        speech pauses; there the minimum gain is lowered to
-                        gain_min_silence_db, so pauses become much quieter
-                        while speech frames keep the gentler gain_min_db floor.
-    """
+def wiener_dd(Y, noise_psd, a=0.98, gain_min_db=-15.0, gain_min_silence_db=-28.0, noise_scale=1.4, vad_thr_db=3.0, hangover=8, release=0.85):
     P = np.abs(Y) ** 2
     N = noise_scale * noise_psd
     num_of_frames, num_of_freq_bins = P.shape

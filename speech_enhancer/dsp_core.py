@@ -1,14 +1,11 @@
 """
-dsp_core.py  --  Core DSP blocks written FROM SCRATCH by the team.
+dsp_core.py
 
 Contains:
   * fft / ifft          : iterative radix-2 Cooley-Tukey FFT (vectorised over frames)
   * hann_window         : periodic Hann window
   * stft / istft        : short-time Fourier transform and weighted overlap-add inverse
 
-numpy is used only as an array container (+, *, exp, indexing).
-numpy.fft is NOT used anywhere in the solution (see verify_against_numpy.py
-for the verification-only comparison allowed by the course rules).
 """
 import numpy as np
 

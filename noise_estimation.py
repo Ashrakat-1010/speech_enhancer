@@ -35,7 +35,6 @@ def estimate_noise_min_stats(power, sr, hop, window_seconds=1.5, alpha=0.85, bia
     
     windows = np.lib.stride_tricks.sliding_window_view(padded, window_frames, axis=0)
 
-    # for each generated window choose the min power
     noise = windows.min(axis=-1)                
 
     noise = noise * bias

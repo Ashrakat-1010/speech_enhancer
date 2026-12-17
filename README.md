@@ -41,7 +41,7 @@ our IFFT → weighted overlap-add → cleaned WAV → SNR before/after.
 | File | Content | Written by |
 |---|---|---|
 | `noise_estimation.py` | initial-silence and minimum-statistics estimators | team |
-| `enhancement.py` | spectral subtraction, Wiener-DD, SNR / segmental SNR / blind SNR | team |
+| `enhancement.py` | spectral subtraction, Wiener-DD | team |
 
 Libraries: numpy (arrays only, `numpy.fft` is never used in the solution),
 matplotlib (spectrogram figures only), tkinter (file dialog). No speech-enhancement
